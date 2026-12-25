@@ -1,0 +1,80 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-only
+"""crackintosh-usb <device> <ident> <folder>: wipes a USB, makes it FAT32, copies the folder on and checks it. Runs as root, so it checks everything again."""
+import hashlib, os, re, stat, subprocess, sys, tempfile, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import disks
+
+def say(pct, msg): print(f"P {int(pct)} {msg}", flush=True)
+def die(msg): print("E " + msg, flush=True); sys.exit(1)
+def run(*cmd, inp=None):
+    r = subprocess.run(cmd, input=inp, capture_output=True, text=True)
+    if r.returncode: die(f"{cmd[0]} failed: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout
+
+class As:
+    """read the folder as the person who asked, so this can't be used to copy files only root can see"""
+    uid, gid = int(os.environ.get("PKEXEC_UID", 0)), None
+    def __enter__(self):
+        if self.uid:
+            import pwd; os.setegid(pwd.getpwuid(self.uid).pw_gid); os.seteuid(self.uid)
+    def __exit__(self, *a): os.seteuid(0); os.setegid(0)
+
+def files(src):
+    out = []
+    with As():
+        for base, dirs, names in os.walk(src):
+            for n in names + [d for d in dirs if os.path.islink(os.path.join(base, d))]:
+                p = os.path.join(base, n); s = os.lstat(p)
+                if not stat.S_ISREG(s.st_mode): die(f"{n} isn't a normal file")
+                if s.st_size >= 2**32: die(f"{n} is too big for FAT32")
+                out.append((os.path.relpath(p, src), s.st_size))
+    return out
+
+def write(part, src, todo):
+    total = sum(s for _, s in todo) or 1; done = 0; sums = {}; mnt = tempfile.mkdtemp(prefix="crackintosh-")
+    run("mount", "-t", "vfat", "-o", "nosuid,nodev,noexec", part, mnt)
+    try:
+        for rel, _ in todo:
+            to = os.path.join(mnt, rel); os.makedirs(os.path.dirname(to), exist_ok=True); h = hashlib.sha256()
+            with As(): f = open(os.open(os.path.join(src, rel), os.O_RDONLY | os.O_NOFOLLOW), "rb")
+            with f, open(to, "wb") as g:
+                while b := f.read(4 << 20):
+                    g.write(b); h.update(b); done += len(b)
+                    g.flush(); os.fsync(g.fileno()); say(15 + 60 * done / total, "Copying onto the USB")
+            sums[rel] = h.digest()
+    finally: subprocess.run(["umount", mnt])
+    run("mount", "-t", "vfat", "-o", "ro,nosuid,nodev,noexec", part, mnt); done = 0     # mounted again, so it's read off the USB and not out of memory
+    try:
+        for rel, size in todo:
+            h = hashlib.sha256()
+            with open(os.path.join(mnt, rel), "rb") as f:
+                while b := f.read(4 << 20): h.update(b); done += len(b); say(75 + 24 * done / total, "Checking it copied right")
+            if h.digest() != sums[rel]: die(f"{rel} didn't copy right. This USB might be dying, try another one.")
+    finally: subprocess.run(["umount", mnt]); os.rmdir(mnt)
+
+def main():
+    if os.geteuid(): die("needs root")
+    if len(sys.argv) != 4: die("usage: crackintosh-usb <device> <ident> <folder>")
+    dev, ident, src = sys.argv[1:]
+    if not re.fullmatch(r"/dev/(sd[a-z]+|mmcblk\d+)", dev): die("That's not a USB drive")
+    d = next((x for x in disks.usbs() if x["path"] == dev), None)
+    if not d: die("That USB isn't there anymore, or this PC is running off it")
+    if disks.ident(d) != ident: die("That's a different USB than the one you picked. Nothing was erased.")
+    todo = files(src)
+    if not any(r == "EFI/OC/config.plist" for r, _ in todo): die("There's no EFI in there")
+    if sum(s for _, s in todo) + 100 * 10**6 > int(d["size"]): die("It doesn't fit on that USB")
+    say(2, "Erasing the USB")
+    for m in disks.mounts(d): run("umount", m)
+    run("wipefs", "-af", dev)
+    run("sfdisk", "--wipe", "always", dev, inp="label: gpt\nstart=1MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=OPENCORE\n")
+    run("udevadm", "settle"); part = dev + ("p1" if dev[-1].isdigit() else "1")
+    for _ in range(50):
+        if os.path.exists(part): break
+        time.sleep(.2)
+    else: die("The new partition never showed up. Unplug the USB and try again.")
+    for m in disks.mounts(next(x for x in disks.tree() if x["path"] == dev)): run("umount", m)      # KDE can be quick
+    say(8, "Making it FAT32"); run("mkfs.fat", "-F", "32", "-n", "OPENCORE", part); run("udevadm", "settle")
+    write(part, src, todo); run("sync"); say(100, "Done")
+
+if __name__ == "__main__": main()
