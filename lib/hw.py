@@ -79,10 +79,11 @@ class PC:
         if not self.igpu and not any(p[1] == 0x1002 for p in self.dgpus): return "No graphics here that macOS has drivers for."
         return None
     def can_run(self, v): return self.gen is not None and at_least(v, GENS[self.gen][1])
-    def warnings(self, v, wifi=True):
+    def warnings(self, v, wifi=True, sound=None):
         w = []
         if not self.efi: w.append("This PC booted in old BIOS mode. Turn on UEFI in the BIOS before you boot the USB.")
-        if v == "26": w.append("Tahoe took out Apple's sound driver, so speakers and headphones won't work. Sequoia is the safer pick.")
+        if v == "26" and sound == "apple": w.append("Tahoe took out AppleHDA, so there's no sound until you run toejam.command (it goes on the USB) in macOS, and again after every update. It also turns off part of Apple's security. It's experimental, so IOAudioHDA is the safer pick.")
+        elif sound == "io": w.append("IOAudioHDA is a new driver, so sound might not work on every PC." + ("" if v == "26" else " AppleHDA is the safer pick here."))
         if self.gen == "SKL" and at_least(v, "13"): w.append("Apple dropped 6th gen graphics after Monterey. This makes yours act like 7th gen, which usually works.")
         if self.laptop and self.dgpus: w.append("macOS can't use the extra graphics chip in here, so it gets turned off.")
         if not self.laptop and any(p[1] == 0x10DE for p in self.dgpus): w.append("macOS can't use the NVIDIA card. Plug the monitor into the motherboard.")

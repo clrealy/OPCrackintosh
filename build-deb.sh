@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-only
 # makes crackintosh_<version>_all.deb
-set -e; cd "$(dirname "$(readlink -f "$0")")"; V=1.0; D=$(mktemp -d); chmod 755 "$D"
+set -e; cd "$(dirname "$(readlink -f "$0")")"; V=1.1; D=$(mktemp -d); chmod 755 "$D"
 install -d "$D"/{DEBIAN,usr/bin,usr/lib/crackintosh,usr/share/{applications,polkit-1/actions,icons/hicolor/256x256/apps,doc/crackintosh}}
-install -m644 lib/*.py "$D/usr/lib/crackintosh/"; install -m755 lib/crackintosh.py lib/crackintosh-usb "$D/usr/lib/crackintosh/"; ln -s ../lib/crackintosh/crackintosh.py "$D/usr/bin/crackintosh"
+install -m644 lib/*.py "$D/usr/lib/crackintosh/"; install -m644 lib/toejam.command "$D/usr/lib/crackintosh/"; install -m755 lib/crackintosh.py lib/crackintosh-usb "$D/usr/lib/crackintosh/"; ln -s ../lib/crackintosh/crackintosh.py "$D/usr/bin/crackintosh"
 install -m644 crackintosh.png "$D/usr/share/icons/hicolor/256x256/apps/"; install -m644 README.md "$D/usr/share/doc/crackintosh/"
 cat >"$D/usr/share/applications/crackintosh.desktop" <<X
 [Desktop Entry]

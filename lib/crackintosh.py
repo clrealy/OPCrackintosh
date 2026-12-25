@@ -9,20 +9,22 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QF
 import disks, efi, fetch, hw, recovery
 HELPER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "crackintosh-usb")
 
+SOUND = {"apple": "AppleHDA (Apple's own)", "io": "IOAudioHDA (new, survives updates)"}
+
 class Work(QThread):
     step = pyqtSignal(int, str); done = pyqtSignal(str, list)
-    def __init__(self, pc, v, usb, wifi, own): super().__init__(); self.a = (pc, v, usb, wifi, own)
+    def __init__(self, pc, v, usb, wifi, own, sound): super().__init__(); self.a = (pc, v, usb, wifi, own, sound)
     def run(self):
         stage = None
         try:
-            pc, v, usb, wifi, own = self.a; info = []
+            pc, v, usb, wifi, own, sound = self.a; info = []
             stage = tempfile.mkdtemp(prefix="stage-", dir=os.makedirs(fetch.CACHE, exist_ok=True) or fetch.CACHE)
-            need = ["OpenCore.zip"] if own else efi.needs(pc, v)
+            need = ["OpenCore.zip"] if own else efi.needs(pc, v, sound)
             for i, n in enumerate(need):
                 self.step.emit(20 * i // len(need), "Getting OpenCore" if n == "OpenCore.zip" else "Getting " + n.rsplit(".", 1)[0]); fetch.get(n)
             self.step.emit(20, "Setting up OpenCore for this PC")
             if own: shutil.copytree(own, os.path.join(stage, "EFI")); efi.check(stage)
-            else: info = efi.build(pc, v, stage, wifi)
+            else: info = efi.build(pc, v, stage, wifi, sound)
             mac = next(m[1] for m in hw.MACOS if m[0] == v)
             self.step.emit(22, f"Getting {mac} from Apple"); r = recovery.download(v, lambda p: self.step.emit(22 + p * 38 // 100, f"Getting {mac} from Apple"))
             to = os.path.join(stage, "com.apple.recovery.boot"); os.mkdir(to)
@@ -49,7 +51,8 @@ class Win(QWidget):
         t = QLabel("Make a Hackintosh USB"); f = t.font(); f.setPointSizeF(f.pointSizeF() * 1.5); f.setBold(True); t.setFont(f); v.addWidget(t)
         self.about = self.text(); v.addWidget(self.about)
         form = QFormLayout(); form.setVerticalSpacing(10); v.addLayout(form)
-        self.mac = QComboBox(); form.addRow("macOS", self.mac); self.mac.currentIndexChanged.connect(self.refresh)
+        self.mac = QComboBox(); form.addRow("macOS", self.mac); self.mac.currentIndexChanged.connect(self.pick_mac)
+        self.sound = QComboBox(); form.addRow("Sound", self.sound); self.sound.currentIndexChanged.connect(self.refresh)
         self.usb = QComboBox(); form.addRow("USB", self.usb); self.usb.currentIndexChanged.connect(self.refresh)
         self.ssid = QLineEdit(placeholderText="WiFi name"); self.pw = QLineEdit(placeholderText="Password", echoMode=QLineEdit.EchoMode.Password)
         self.ssid.textChanged.connect(self.refresh); self.pw.textChanged.connect(self.refresh)
@@ -66,7 +69,12 @@ class Win(QWidget):
         old = self.mac.currentData(); self.mac.blockSignals(True); self.mac.clear()
         for ver, name, _ in hw.MACOS:
             if self.own or self.pc.can_run(ver): self.mac.addItem(f"{name} ({ver})", ver)
-        i = self.mac.findData(old or "15"); self.mac.setCurrentIndex(max(i, 0)); self.mac.blockSignals(False); self.refresh()
+        i = self.mac.findData(old or "15"); self.mac.setCurrentIndex(max(i, 0)); self.mac.blockSignals(False); self.pick_mac()
+    def pick_mac(self, *_):
+        """the sound drivers that macOS can use, with the best one picked"""
+        v = self.mac.currentData(); self.sound.blockSignals(True); self.sound.clear()
+        for s in efi.sounds(self.pc, v) if v and not self.own else []: self.sound.addItem(SOUND[s], s)
+        self.sound.blockSignals(False); self.refresh()
     def scan(self):
         if self.work: return
         now = {disks.ident(d) + d["path"]: d for d in disks.usbs()}; key = [disks.name(d) for d in now.values()]
@@ -86,9 +94,9 @@ class Win(QWidget):
     def refresh(self, *_):
         bad = None if self.own else self.pc.problem(); v = self.mac.currentData(); wifi = not self.own and "itlwm" in self.pc.net()
         self.about.setText(f"Using {self.own}" if self.own else f"{self.pc.model or 'This PC'}, {self.pc.cpu}" + (f"\n{hw.GENS[self.pc.gen][0]}" if self.pc.gen else ""))
-        self.form.setRowVisible(self.wifi, wifi); self.form.setRowVisible(self.hint, wifi)
+        self.form.setRowVisible(self.wifi, wifi); self.form.setRowVisible(self.hint, wifi); self.form.setRowVisible(self.sound, self.sound.count() > 1)
         n = len(self.pw.text()); badpw = wifi and self.ssid.text() and n and not 8 <= n <= 63
-        w = [bad] if bad else (["WiFi passwords are 8 to 63 characters."] if badpw else []) + ([] if self.own or not v else self.pc.warnings(v, bool(self.ssid.text() and n)))
+        w = [bad] if bad else (["WiFi passwords are 8 to 63 characters."] if badpw else []) + ([] if self.own or not v else self.pc.warnings(v, bool(self.ssid.text() and n), self.sound.currentData()))
         self.warn.setText("\n\n".join(w)); self.warn.setVisible(bool(w))
         self.go.setEnabled(bool(not bad and not badpw and v and self.usb.currentData() and not self.work))
     def start(self):
@@ -96,13 +104,13 @@ class Win(QWidget):
         b = QMessageBox(QMessageBox.Icon.Warning, "Crackintosh", f"Everything on this USB gets erased:\n\n{disks.name(d)}", parent=self)
         yes = b.addButton("Erase it", QMessageBox.ButtonRole.AcceptRole); no = b.addButton("Never mind", QMessageBox.ButtonRole.RejectRole); b.setDefaultButton(no); b.exec()
         if b.clickedButton() is not yes: return
-        self.work = Work(self.pc, v, d, (self.ssid.text(), self.pw.text()) if self.ssid.text() else None, self.own)
+        self.work = Work(self.pc, v, d, (self.ssid.text(), self.pw.text()) if self.ssid.text() else None, self.own, self.sound.currentData())
         self.work.step.connect(lambda p, m: (self.bar.setValue(p), self.now.setText(m))); self.work.done.connect(self.finish)
-        for x in (self.mac, self.usb, self.wifi, self.mine, self.go): x.setEnabled(False)
+        for x in (self.mac, self.sound, self.usb, self.wifi, self.mine, self.go): x.setEnabled(False)
         self.bar.setValue(0); self.bar.show(); self.now.show(); self.work.start()
     def finish(self, err, info):
         self.work.wait(); self.work = None; self.seen = None
-        for x in (self.mac, self.usb, self.wifi, self.mine): x.setEnabled(True)
+        for x in (self.mac, self.sound, self.usb, self.wifi, self.mine): x.setEnabled(True)
         self.bar.hide(); self.now.hide(); self.scan(); self.refresh(); self.adjustSize()
         if err: QMessageBox.critical(self, "Crackintosh", err); return
         QMessageBox.information(self, "Crackintosh", "Boom. Your USB is ready.\n\n1. In the BIOS, turn off Secure Boot\n2. Boot the USB and pick the one that says (dmg)\n3. Disk Utility erases the drive you install macOS on, so back it up first\n4. Leave the USB in until macOS is all the way installed. It boots off of it\n" + ("\nWhat it made:\n" + "\n".join(f"{a}: {b}" for a, b in info) if info else "") + "\n\nDon't share this EFI folder, the serial numbers in it are yours.")

@@ -55,11 +55,19 @@ def layout(kext, pc):
     best = [r for r in rows if words & {w.lower() for w in re.findall(r"[A-Za-z]+\d+[A-Za-z]*", str(r.get("Codec", "")))}]
     return min(r["LayoutID"] for r in best or rows)
 
-def kexts(pc, v):
+def sounds(pc, v):
+    """the sound drivers to pick from, best one first"""
+    if not pc.codec: return []
+    if not at_least(v, "11"): return ["apple"]
+    return ["io", "apple"] if v == "26" else ["apple", "io"]         # Tahoe doesn't come with AppleHDA anymore
+
+def kexts(pc, v, sound=None):
+    sound = sound or next(iter(sounds(pc, v)), None)
     k = [("Lilu.zip", "Lilu.kext"), ("VirtualSMC.zip", "Kexts/VirtualSMC.kext"), ("VirtualSMC.zip", "Kexts/SMCProcessor.kext")]
     k += [("VirtualSMC.zip", "Kexts/SMCBatteryManager.kext"), ("ECEnabler.zip", "ECEnabler.kext")] if pc.laptop else [("VirtualSMC.zip", "Kexts/SMCSuperIO.kext")]
     k.append(("WhateverGreen.zip", "WhateverGreen.kext"))
-    if v != "26" and pc.codec: k.append(("AppleALC.zip", "AppleALC.kext"))
+    if sound == "apple": k.append(("AppleALC.zip", "AppleALC.kext"))
+    if sound == "io": k.append(("IOAudioHDA.zip", "IOAudioHDA-2.0.0/IOAudioHDA.kext"))      # never both, they fight over the chip
     if at_least(v, "10.14") and pc.find("0108"): k.append(("NVMeFix.zip", "NVMeFix.kext"))
     if at_least(v, "14"): k.append(("RestrictEvents.zip", "RestrictEvents.kext"))        # updates don't show up without it
     if at_least(v, "11"): k += [("USBToolBox.zip", "USBToolBox.kext"), ("USBToolBox.zip", "UTBDefault.kext")]
@@ -77,7 +85,7 @@ def tables(pc):
     if any(0xA303 <= p[2] <= 0xA30E for p in pc.find("0601", 0x8086)): t.append("PMC")
     return [f"SSDT-{x}.aml" for x in t]
 
-def needs(pc, v): return list(dict.fromkeys(["OpenCore.zip", "HfsPlus.efi"] + [z for z, _ in kexts(pc, v)] + tables(pc)))
+def needs(pc, v, sound=None): return list(dict.fromkeys(["OpenCore.zip", "HfsPlus.efi"] + [z for z, _ in kexts(pc, v, sound)] + tables(pc)))
 
 def unzip(path, inside, out):
     """one folder or file out of a zip. Names that try to climb out are refused"""
@@ -104,9 +112,9 @@ def serials(model):
     if not m: raise Stop("Couldn't make serial numbers")
     return m[1], m[2]
 
-def build(pc, v, out, wifi=None):
+def build(pc, v, out, wifi=None, sound=None):
     """the whole EFI folder, in <out>/EFI. Returns [(what, value)] to show"""
-    zp = get("OpenCore.zip"); oc = os.path.join(out, "EFI/OC")
+    sound = sound or next(iter(sounds(pc, v)), None); zp = get("OpenCore.zip"); oc = os.path.join(out, "EFI/OC")
     for f in ("EFI/BOOT/BOOTx64.efi", "EFI/OC/OpenCore.efi"): unzip(zp, "X64/" + f, os.path.join(out, f))
     for f in ("OpenRuntime.efi", "ResetNvramEntry.efi"): unzip(zp, "X64/EFI/OC/Drivers/" + f, f"{oc}/Drivers/{f}")
     shutil.copyfile(get("HfsPlus.efi"), f"{oc}/Drivers/HfsPlus.efi")
@@ -130,7 +138,7 @@ def build(pc, v, out, wifi=None):
     K = c["Kernel"]; K["Add"] = []
     for k in ("Block", "Force", "Patch"): K[k] = []
     alc = None
-    for z, path in kexts(pc, v):
+    for z, path in kexts(pc, v, sound):
         name = os.path.basename(path); unzip(get(z), path, f"{oc}/Kexts/{name}")
         if name == "AppleALC.kext": alc = layout(f"{oc}/Kexts/{name}", pc)
         if name == "itlwm.kext": set_wifi(f"{oc}/Kexts/{name}", wifi)
@@ -152,6 +160,10 @@ def build(pc, v, out, wifi=None):
     nv = c["NVRAM"]["Add"][APPLE_NV]
     for k in [k for k in nv if k.startswith("#")]: del nv[k]
     nv.update({"boot-args": " ".join(args), "prev-lang:kbd": b"en-US:0"})
+    if v == "26" and sound == "apple":                               # ToeJam has to change the system volume
+        nv["csr-active-config"] = H("03080000"); dl = c["NVRAM"]["Delete"][APPLE_NV]
+        if "csr-active-config" not in dl: dl.append("csr-active-config")
+        shutil.copyfile(os.path.join(os.path.dirname(os.path.realpath(__file__)), "toejam.command"), os.path.join(out, "toejam.command"))
 
     s, mlb = serials(model); P = c["PlatformInfo"]; P["Generic"].update(SystemProductName=model, SystemSerialNumber=s, MLB=mlb, SystemUUID=str(uuid.uuid4()).upper())
     P["Generic"]["ROM"] = H(pc.mac.replace(":", "")) if re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", pc.mac or "") else os.urandom(6)
@@ -162,7 +174,7 @@ def build(pc, v, out, wifi=None):
     U["Quirks"].update(ReleaseUsbOwnership=True, UnblockFsConnect=hp)
     with open(f"{oc}/config.plist", "wb") as f: plistlib.dump(c, f, sort_keys=False)
     check(out)
-    return [("Mac model", model), ("Graphics ID", gfx.get("AAPL,ig-platform-id", b"").hex().upper() or "none, AMD card"), ("Sound", f"layout {alc}" if alc else "none"), ("Drivers", ", ".join(os.path.basename(p)[:-5] for _, p in kexts(pc, v)))]
+    return [("Mac model", model), ("Graphics ID", gfx.get("AAPL,ig-platform-id", b"").hex().upper() or "none, AMD card"), ("Sound", "IOAudioHDA" if sound == "io" else f"AppleHDA, layout {alc}" if alc else "none"), ("Drivers", ", ".join(os.path.basename(p)[:-5] for _, p in kexts(pc, v, sound)))]
 
 PLUGS = {"VoodooPS2Controller.kext": ("VoodooInput.kext", "VoodooPS2Keyboard.kext", "VoodooPS2Mouse.kext", "VoodooPS2Trackpad.kext")}
 
