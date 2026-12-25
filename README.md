@@ -22,3 +22,5 @@ Apple's license only allows macOS on Macs, and Apple doesn't help with Hackintos
 It hasn't been tried with a full macOS install yet. If you try it, open an issue and say how it went.
 
 GPL-3.0, see `LICENSE`. OpenCore, the kexts and macOS aren't in this repo, they get downloaded and have their own licenses. Not made by or connected to Apple.
+
+john ternus I'm innocent I swear
