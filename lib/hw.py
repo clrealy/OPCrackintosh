@@ -82,7 +82,7 @@ class PC:
     def warnings(self, v, wifi=True, sound=None):
         w = []
         if not self.efi: w.append("This PC booted in old BIOS mode. Turn on UEFI in the BIOS before you boot the USB.")
-        if v == "26" and sound == "apple": w.append("Tahoe took out AppleHDA, so there's no sound until you run toejam.command (it goes on the USB) in macOS, and again after every update. It also turns off part of Apple's security. It's experimental, so IOAudioHDA is the safer pick.")
+        if v == "26" and sound == "apple": w.append("Tahoe took out AppleHDA, so there's no sound until you run toejam.command (it goes on the USB) in macOS. After that, a daemon puts it back after every update. It also turns off part of Apple's security. It's experimental, so IOAudioHDA is the safer pick.")
         elif sound == "io": w.append("IOAudioHDA is a new driver, so sound might not work on every PC." + ("" if v == "26" else " AppleHDA is the safer pick here."))
         if self.gen == "SKL" and at_least(v, "13"): w.append("Apple dropped 6th gen graphics after Monterey. This makes yours act like 7th gen, which usually works.")
         if self.laptop and self.dgpus: w.append("macOS can't use the extra graphics chip in here, so it gets turned off.")
